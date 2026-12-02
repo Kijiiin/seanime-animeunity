@@ -49,7 +49,7 @@ function init() {
         const UPDATED_KEY = "animeunity-calendar-page-updated";
         const ERROR_KEY = "animeunity-calendar-page-error";
         const EXTENSION_ID = "animeunity-calendar-it"; // deve coincidere con "id" del manifest
-        const HOME_MAX_PER_DAY = 5; // righe per giorno nel riquadro della Home
+        const HOME_MAX_PER_DAY = 6; // righe per giorno nel riquadro della Home
 
         // Stati della lista da NON mostrare. Si escludono solo questi (e non si
         // elencano quelli voluti) perché Seanime passa lo stato come valore Go,
@@ -290,45 +290,129 @@ function init() {
             });
         </script>`;
 
-        // Riquadro compatto per la Home: una colonna per giorno fino a domenica.
+        // Riquadro per la Home: una colonna per giorno fino a domenica, che riempiono
+        // tutta la larghezza. Effetto vetro ispirato a glass3d.dev: ogni colonna ha
+        // come sfondo il poster del giorno, sfocato e saturato dal vetro sopra.
+        // (Il riquadro è un iframe: il vetro non può sfocare lo sfondo di Seanime,
+        // per questo lo sfondo da sfocare è dentro la colonna.)
         function renderHome(allItems: DisplayItem[], error: string): string {
             const groups = groupByDay(weekItems(allItems).filter(i => i.dayKey));
             let columns = "";
+            let total = 0;
             for (const [dayKey, list] of groups) {
+                total += list.length;
+                const bg = list.find(i => i.image)?.image;
                 const rows = list.slice(0, HOME_MAX_PER_DAY).map(item => `
                     <div class="row" role="link" tabindex="0" data-id="${item.mediaId}" title="${esc(item.title)} · Apri in Seanime">
                         ${item.image ? `<img src="${esc(item.image)}" alt="" loading="lazy">` : `<div class="ph"></div>`}
                         <div class="info"><div class="t">${esc(item.title)}</div>
-                        <div class="m"><span class="lang ${item.language === "ITA" ? "ita" : ""}">${item.language}</span> Ep. ${item.episode} · ${esc(item.time)}</div></div>
+                        <div class="m"><span class="lang ${item.language === "ITA" ? "ita" : ""}">${item.language}</span><span>Ep. ${item.episode}</span><span class="time">${esc(item.time)}</span></div></div>
                     </div>`).join("");
                 const more = list.length > HOME_MAX_PER_DAY
-                    ? `<a href="#" class="more" data-open-page>+${list.length - HOME_MAX_PER_DAY} altri</a>` : "";
-                columns += `<div class="col"><div class="day">${esc(dayLabel(dayKey))}</div>${rows}${more}</div>`;
+                    ? `<a href="#" class="more" data-open-page>+${list.length - HOME_MAX_PER_DAY} altri →</a>` : "";
+                const label = dayLabel(dayKey);
+                const parts = label.split(" · ");
+                const heading = parts.length > 1
+                    ? `<span class="rel">${esc(parts[0])}</span><span class="date">${esc(parts[1])}</span>`
+                    : `<span class="date">${esc(label)}</span>`;
+                columns += `<div class="col">
+                    ${bg ? `<img class="bg" src="${esc(bg)}" alt="">` : ""}
+                    <div class="glass3d"><div class="day">${heading}<span class="n">${list.length}</span></div>
+                    <div class="rows">${rows}</div>${more}</div></div>`;
             }
             if (!columns) {
-                columns = `<div class="none">${error ? "Non riesco ad aggiornare: " + esc(error) : "Nessuna uscita della tua lista da qui a domenica."}</div>`;
+                columns = `<div class="col none"><div class="glass3d">${error ? "Non riesco ad aggiornare: " + esc(error) : "Nessuna uscita della tua lista da qui a domenica."}</div></div>`;
             }
+            const count = Math.max(groups.size, 1);
+
+            // Grana del vetro come SVG in linea (nessuna risorsa esterna).
+            const noise = "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .07 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")";
 
             return `<!doctype html><html lang="it"><head><meta charset="utf-8"><style>
                 *{box-sizing:border-box}
-                html,body{margin:0;background:transparent;color:#f3f4f6;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color-scheme:dark}
-                body{padding:8px 0 12px}
-                .head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
-                .head h2{margin:0;font-size:20px}.head a{color:#f59e0b;font-size:14px;font-weight:600;text-decoration:none}
-                .strip{display:flex;gap:12px;overflow-x:auto;padding-bottom:6px;scrollbar-width:thin}
-                .col{flex:0 0 250px;background:#191a1f;border:1px solid #2a2b31;border-radius:12px;padding:10px}
-                .day{font-weight:700;font-size:14px;margin-bottom:8px;color:#f59e0b}
-                .row{display:flex;gap:9px;align-items:center;padding:5px;border-radius:8px;cursor:pointer}
-                .row:hover,.row:focus{background:#25262b;outline:none}
-                .row img,.ph{width:34px;height:48px;object-fit:cover;border-radius:5px;background:#25262b;flex:none}
-                .info{min-width:0}.t{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-                .m{font-size:12px;color:#a1a1aa;margin-top:3px}
-                .lang{font-size:10px;font-weight:700;padding:1px 5px;border-radius:4px;background:#3f3f46;color:#e4e4e7}
-                .lang.ita{background:#1e3a8a;color:#bfdbfe}
-                .more{display:block;margin-top:6px;font-size:12px;color:#a1a1aa;text-decoration:none;padding-left:5px}.more:hover{color:#f59e0b}
-                .none{color:#a1a1aa;font-size:14px;padding:14px;background:#191a1f;border:1px solid #2a2b31;border-radius:12px;width:100%}
+                html,body{margin:0;background:transparent;color:#f5f7fa;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color-scheme:dark}
+                body{padding:6px 2px 14px}
+                .head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;margin:0 2px 14px}
+                .head h2{margin:0;font-size:24px;font-weight:800;letter-spacing:-.01em;text-shadow:0 2px 12px rgba(0,0,0,.45)}
+                .head .sub{color:#c7ccd6;font-size:13px;margin-left:10px;font-weight:500}
+                .head a{color:#fbbf24;font-size:14px;font-weight:700;text-decoration:none;white-space:nowrap}
+                .head a:hover{color:#fde68a}
+                /* Tutti i giorni stanno sempre nella larghezza disponibile: niente scorrimento.
+                   Le colonne si restringono e il contenuto si compatta (vedi @container sotto). */
+                .strip{display:grid;grid-template-columns:repeat(${count},minmax(0,1fr));gap:${count >= 6 ? 10 : 16}px;padding:2px 2px 10px}
+
+                /* Colonna: sfondo (poster) + pannello di vetro sopra */
+                .col{container-type:inline-size;position:relative;border-radius:20px;overflow:hidden;min-height:100%;isolation:isolate;background:#14151b}
+                .col .bg{position:absolute;inset:-10%;width:120%;height:120%;object-fit:cover;opacity:.55;transform:scale(1.05)}
+
+                /* --- glass3d (da glass3d.dev) --- */
+                .glass3d{
+                    --filter-glass3d: blur(32px) brightness(.85) saturate(2.5);
+                    --color-glass3d: hsl(230 30% 8% / .45);
+                    --noise-glass3d: ${noise};
+                    position:relative;z-index:4;height:100%;padding:14px 12px 12px;border-radius:inherit;
+                    box-shadow:
+                        0 0 .75px hsl(205 20% 10% / .2),
+                        .7px .8px 1.2px -.4px hsl(205 20% 10% / .1),
+                        1.3px 1.5px 2.2px -.8px hsl(205 20% 10% / .1),
+                        2.3px 2.6px 3.9px -1.2px hsl(205 20% 10% / .1),
+                        3.9px 4.4px 6.6px -1.7px hsl(205 20% 10% / .1),
+                        6.5px 7.2px 10.9px -2.1px hsl(205 20% 10% / .1),
+                        8px 9px 14px -2.5px hsl(205 20% 10% / .2);
+                }
+                .glass3d::before{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;overflow:hidden;z-index:3;
+                    -webkit-backdrop-filter:var(--filter-glass3d);backdrop-filter:var(--filter-glass3d);
+                    background-color:var(--color-glass3d);background-image:var(--noise-glass3d);background-size:120px;background-repeat:repeat}
+                .glass3d::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;overflow:hidden;z-index:5;
+                    border:1px solid hsl(205 20% 90% / .10);
+                    box-shadow:
+                        inset 2px 2px 1px -3px hsl(205 20% 90% / .8),
+                        inset 4px 4px 2px -6px hsl(205 20% 90% / .3),
+                        inset 1.5px 1.5px 1.5px -.75px hsl(205 20% 90% / .15),
+                        inset 1.5px 1.5px .25px hsl(205 20% 90% / .03),
+                        inset 0 0 .25px .5px hsl(205 20% 90% / .03)}
+                .glass3d > *{position:relative;z-index:6}
+
+                .day{display:flex;align-items:center;gap:8px;margin:0 4px 12px}
+                .day .rel{font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:#111;background:#fbbf24;border-radius:99px;padding:3px 9px}
+                .day .date{font-size:16px;font-weight:700;display:inline-block}.day .date::first-letter{text-transform:uppercase}
+                .day .n{margin-left:auto;font-size:12px;font-weight:700;color:#e5e7eb;background:hsl(0 0% 100% / .12);border-radius:99px;padding:3px 9px}
+
+                .rows{display:flex;flex-direction:column;gap:6px}
+                .row{display:flex;gap:12px;align-items:center;padding:7px;border-radius:12px;cursor:pointer;
+                    background:hsl(0 0% 100% / .04);border:1px solid hsl(0 0% 100% / .06);
+                    transition:transform .18s ease,background .18s ease,border-color .18s ease,box-shadow .18s ease}
+                .row:hover,.row:focus{outline:none;transform:translateY(-2px) scale(1.01);background:hsl(0 0% 100% / .10);
+                    border-color:hsl(45 95% 60% / .55);box-shadow:0 8px 20px -8px rgba(0,0,0,.6),inset 1px 1px 0 hsl(0 0% 100% / .12)}
+                .row img,.ph{width:46px;height:66px;object-fit:cover;border-radius:8px;background:#25262b;flex:none;box-shadow:0 4px 10px -4px rgba(0,0,0,.7)}
+                .info{min-width:0;flex:1}
+                .t{font-size:14px;font-weight:650;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+                .m{display:flex;align-items:center;gap:7px;font-size:12px;color:#cbd2dc;margin-top:5px}
+                .m .time{margin-left:auto;font-weight:700;color:#f5f7fa;font-variant-numeric:tabular-nums}
+                .lang{font-size:10px;font-weight:800;padding:2px 6px;border-radius:5px;background:hsl(0 0% 100% / .16);color:#f1f5f9;letter-spacing:.03em}
+                .lang.ita{background:hsl(217 90% 55% / .55);color:#fff}
+                .more{display:block;margin:10px 4px 0;font-size:13px;font-weight:600;color:#e5e7eb;text-decoration:none;opacity:.8}
+                .more:hover{opacity:1;color:#fbbf24}
+                /* Colonne strette (tanti giorni o finestra piccola): righe compatte */
+                @container (max-width: 250px){
+                    .glass3d{padding:11px 8px 9px}
+                    .day{margin:0 3px 9px;gap:6px;flex-wrap:wrap}
+                    .day .date{font-size:14px}.day .rel{font-size:10px;padding:2px 7px}
+                    .rows{gap:4px}
+                    .row{gap:8px;padding:5px;border-radius:10px}
+                    .row img,.ph{width:34px;height:48px;border-radius:6px}
+                    .t{font-size:12.5px;-webkit-line-clamp:1}
+                    .m{gap:5px;font-size:11px;margin-top:3px}
+                }
+                /* Colonne strettissime: niente poster, solo testo */
+                @container (max-width: 175px){
+                    .row img,.ph{display:none}
+                    .t{-webkit-line-clamp:2;font-size:12px}
+                    .day .n{display:none}
+                }
+                .none .glass3d{color:#d1d5db;font-size:14px;padding:18px}
             </style></head><body>
-                <div class="head"><h2>📅 Uscite AnimeUnity della settimana</h2><a href="#" data-open-page>Vedi tutto →</a></div>
+                <div class="head"><div><h2>📅 Uscite AnimeUnity della settimana<span class="sub">${total} episodi fino a domenica</span></h2></div><a href="#" data-open-page>Vedi tutto →</a></div>
                 <div class="strip">${columns}</div>
             ${CLICK_SCRIPT}</body></html>`;
         }
