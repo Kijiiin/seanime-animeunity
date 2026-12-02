@@ -2,7 +2,7 @@
 /// <reference path="./online-streaming-provider.d.ts" />
 
 /**
- * AnimeUnity.cx - Seanime Online Streaming Provider
+ * AnimeUnity.cv - Seanime Online Streaming Provider
  *
  * Versione revisionata.
  *
@@ -94,7 +94,7 @@ type RequestHeaders = {
 type StreamLanguage = "ita" | "jpn";
 
 class Provider {
-    private readonly base = "https://animeunity.cx";
+    private readonly base = "https://animeunity.cv";
 
     private readonly agent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
