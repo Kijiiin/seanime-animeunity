@@ -47,7 +47,6 @@ function init() {
         const ITEMS_KEY = "animeunity-calendar-page-items-v2";
         const UPDATED_KEY = "animeunity-calendar-page-updated";
         const ERROR_KEY = "animeunity-calendar-page-error";
-        const REFRESHING_KEY = "animeunity-calendar-page-refreshing";
 
         // Stati della lista da NON mostrare. Si escludono solo questi (e non si
         // elencano quelli voluti) perché Seanime passa lo stato come valore Go,
@@ -83,13 +82,6 @@ function init() {
             if (dayKey === dayKeyOf(today)) return `Oggi · ${base}`;
             if (dayKey === dayKeyOf(tomorrow)) return `Domani · ${base}`;
             return base.charAt(0).toUpperCase() + base.slice(1);
-        }
-
-        // Fine della settimana: domenica alle 23:59:59 (la settimana va da lunedì
-        // a domenica). Se oggi è domenica, è la fine di oggi.
-        function endOfWeek(now: Date): number {
-            const daysToSunday = (7 - now.getDay()) % 7;
-            return new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysToSunday, 23, 59, 59, 999).getTime();
         }
 
         function normalize(value: string): string {
@@ -244,11 +236,7 @@ function init() {
                 <span class="status ${statusClass}">${esc(item.status)}</span></div></a>`;
         }
 
-        function renderPage(allItems: DisplayItem[], updated: string, error: string, refreshing: boolean): string {
-            // Si mostra solo fino a domenica; le uscite senza data restano in fondo.
-            // Il filtro è qui (e non al download) così vale anche per la cache.
-            const limit = endOfWeek(new Date());
-            const items = allItems.filter(i => !i.dayKey || i.timestamp <= limit);
+        function renderPage(items: DisplayItem[], updated: string, error: string): string {
             let body = "";
             if (items.length) {
                 const groups = new Map<string, DisplayItem[]>();
@@ -262,7 +250,7 @@ function init() {
                     body += `<section><h3>${esc(label)} <span>${list.length}</span></h3><div class="grid">${list.map(renderCard).join("")}</div></section>`;
                 }
             } else {
-                body = `<div class="empty"><h2>Nessuna uscita trovata</h2><p>Il calendario AnimeUnity è stato letto, ma non ci sono titoli corrispondenti nella tua lista (In corso, Da guardare, In pausa) da oggi a domenica.</p></div>`;
+                body = `<div class="empty"><h2>Nessuna uscita trovata</h2><p>Il calendario AnimeUnity è stato letto, ma non ci sono titoli corrispondenti nella tua lista (In corso, Da guardare, In pausa) per il periodo mostrato.</p></div>`;
             }
 
             const message = error
@@ -276,12 +264,7 @@ function init() {
                 .top{display:flex;justify-content:space-between;gap:20px;align-items:end;margin-bottom:8px}
                 .eyebrow{color:#f59e0b;font-weight:700;font-size:13px;text-transform:uppercase;letter-spacing:.08em}
                 h1{margin:4px 0 6px;font-size:30px}.updated{color:#a1a1aa;font-size:14px}
-                .actions{display:flex;gap:10px;align-items:center}
                 .count{background:#27272a;border-radius:18px;padding:8px 13px;font-weight:700;white-space:nowrap}
-                .refresh{font:inherit;font-weight:700;font-size:14px;color:#111;background:#f59e0b;border:0;border-radius:18px;padding:8px 14px;cursor:pointer;display:flex;align-items:center;gap:6px;white-space:nowrap}
-                .refresh:hover{background:#fbbf24}.refresh:disabled{background:#3f3f46;color:#a1a1aa;cursor:default}
-                .refresh .icon{display:inline-block}.refresh:disabled .icon{animation:spin 1s linear infinite}
-                @keyframes spin{to{transform:rotate(360deg)}}
                 section{margin-top:28px}
                 h3{font-size:17px;margin:0 0 12px;display:flex;align-items:center;gap:8px}
                 h3 span{font-size:12px;color:#a1a1aa;background:#27272a;border-radius:99px;padding:2px 8px;font-weight:600}
@@ -301,21 +284,10 @@ function init() {
                 .empty,.error{border-radius:14px;padding:22px;background:#191a1f;border:1px solid #2a2b31;margin-top:24px}
                 .error{border-color:#7f1d1d;color:#fecaca}
                 @media(max-width:600px){body{padding:18px}.top{align-items:start;flex-direction:column}}
-            </style></head><body><div class="top"><div><div class="eyebrow">Plugin indipendente</div><h1>Palinsesto AnimeUnity</h1><div class="updated">Aggiornato: ${esc(updated)} · solo titoli della tua lista SeaAnime</div></div><div class="actions"><div class="count">${items.length} uscite</div><button id="refresh" class="refresh" ${refreshing ? "disabled" : ""}><span class="icon">⟳</span><span class="label">${refreshing ? "Aggiorno…" : "Aggiorna"}</span></button></div></div>${message}${body}
-            <script>
-                document.getElementById("refresh").addEventListener("click", function () {
-                    if (!window.webview) return;
-                    this.disabled = true;
-                    this.querySelector(".label").textContent = "Aggiorno…";
-                    window.webview.send("refresh", {});
-                });
-            </script></body></html>`;
+            </style></head><body><div class="top"><div><div class="eyebrow">Plugin indipendente</div><h1>Palinsesto AnimeUnity</h1><div class="updated">Aggiornato: ${esc(updated)} · solo titoli della tua lista SeaAnime</div></div><div class="count">${items.length} uscite</div></div>${message}${body}</body></html>`;
         }
 
         async function refreshCalendar() {
-            if ($store.get(REFRESHING_KEY)) return; // già in corso
-            $store.set(REFRESHING_KEY, true);
-            page.update();
             try {
                 const { data: rawCalendar, base } = await fetchCalendar();
 
@@ -348,7 +320,6 @@ function init() {
                 console.error("AnimeUnity calendar page error:", error);
                 $store.set(ERROR_KEY, message);
             }
-            $store.set(REFRESHING_KEY, false);
             page.update();
         }
 
@@ -373,14 +344,8 @@ function init() {
         page.setContent(() => renderPage(
             $store.get(ITEMS_KEY) || [],
             $store.get(UPDATED_KEY) || "Mai",
-            $store.get(ERROR_KEY) || "",
-            !!$store.get(REFRESHING_KEY)
+            $store.get(ERROR_KEY) || ""
         ));
-
-        // Tasto "Aggiorna" della pagina: window.webview.send("refresh") arriva qui.
-        page.channel.on("refresh", () => {
-            refreshCalendar();
-        });
 
         await refreshCalendar();
         ctx.setInterval(() => refreshCalendar(), 30 * 60 * 1000);
