@@ -48,8 +48,21 @@ function init() {
         const UPDATED_KEY = "animeunity-calendar-page-updated";
         const ERROR_KEY = "animeunity-calendar-page-error";
 
-        // Stati della lista da mostrare (si escludono Completati e Abbandonati).
-        const WANTED_STATUSES = ["CURRENT", "PLANNING", "PAUSED", "REPEATING"];
+        // Stati della lista da NON mostrare. Si escludono solo questi (e non si
+        // elencano quelli voluti) perché Seanime passa lo stato come valore Go,
+        // che non sempre è una stringa JS identica: se il confronto non riesce,
+        // meglio mostrare un titolo in più che svuotare tutta la lista.
+        const EXCLUDED_STATUSES = ["COMPLETED", "DROPPED"];
+
+        function statusText(value: any): string {
+            if (value == null) return "";
+            try {
+                const v = typeof value === "object" && typeof value.valueOf === "function" ? value.valueOf() : value;
+                return String(v).toUpperCase();
+            } catch (_) {
+                return "";
+            }
+        }
 
         // Il motore JS di Seanime ignora locale e opzioni di toLocaleString,
         // quindi le date vanno formattate a mano.
@@ -121,15 +134,18 @@ function init() {
             const byId = new Map<number, ListMedia>();
             const byTitle = new Map<string, ListMedia>();
             const lists = collection?.MediaListCollection?.lists || [];
+            let total = 0;
 
             for (const list of lists) {
                 for (const entry of list?.entries || []) {
+                    total++;
                     const media = entry?.media as ListMedia | undefined;
-                    if (!media?.id) continue;
-                    const status = entry?.status || list?.status;
-                    if (status && WANTED_STATUSES.indexOf(status) === -1) continue;
+                    const mediaId = Number(media?.id);
+                    if (!media || !Number.isFinite(mediaId) || mediaId <= 0) continue;
+                    const status = statusText(entry?.status) || statusText(list?.status);
+                    if (EXCLUDED_STATUSES.some(s => status.indexOf(s) !== -1)) continue;
 
-                    byId.set(media.id, media);
+                    byId.set(mediaId, media);
                     const names = [
                         media.title?.userPreferred,
                         media.title?.romaji,
@@ -143,7 +159,7 @@ function init() {
                     }
                 }
             }
-            return { byId, byTitle };
+            return { byId, byTitle, lists: lists.length, total };
         }
 
         function calendarItems(calendar: Record<string, Release[]>, index: ReturnType<typeof buildIndex>, base: string): DisplayItem[] {
@@ -285,7 +301,9 @@ function init() {
 
                 const index = buildIndex(collection);
                 if (index.byId.size === 0) {
-                    throw new Error("Non trovo titoli nella lista SeaAnime/AniList attiva.");
+                    throw new Error(index.total === 0
+                        ? `La lista SeaAnime/AniList risulta vuota (${index.lists} liste lette).`
+                        : `Lette ${index.total} voci in ${index.lists} liste, ma nessuna utilizzabile (tutte completate/abbandonate?).`);
                 }
 
                 const items = calendarItems(rawCalendar, index, base);
