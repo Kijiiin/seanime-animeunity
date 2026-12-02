@@ -469,10 +469,16 @@ function init() {
             </script></body></html>`;
         }
 
-        async function refreshCalendar() {
+        // showSpinner: ridisegna subito la pagina con "Aggiorno…".
+        // ATTENZIONE: va passato false per il primo aggiornamento, che parte mentre
+        // Seanime sta ancora avviando il plugin. Un page.update() in quel momento fa
+        // girare il disegno della pagina in parallelo all'avvio sullo stesso motore JS:
+        // il plugin si blocca (niente voce nella barra laterale, Seanime si pianta
+        // quando lo si disattiva). Dopo il primo "await" non c'è più questo rischio.
+        async function refreshCalendar(showSpinner: boolean) {
             if ($store.get(REFRESHING_KEY)) return; // già in corso
             $store.set(REFRESHING_KEY, true);
-            page.update();
+            if (showSpinner) page.update();
             try {
                 const { data: rawCalendar, base } = await fetchCalendar();
 
@@ -544,9 +550,9 @@ function init() {
 
         page.channel.on("open-anime", openAnime);
         // Tasto "Aggiorna" della pagina.
-        page.channel.on("refresh", () => { refreshCalendar(); });
+        page.channel.on("refresh", () => { refreshCalendar(true); });
 
-        await refreshCalendar();
-        ctx.setInterval(() => refreshCalendar(), 30 * 60 * 1000);
+        await refreshCalendar(false);
+        ctx.setInterval(() => refreshCalendar(true), 30 * 60 * 1000);
     });
 }
