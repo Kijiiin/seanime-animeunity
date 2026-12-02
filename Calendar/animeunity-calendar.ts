@@ -288,10 +288,10 @@ function init() {
             const statusClass = (st: string) => st === "Disponibile" ? "ok" : st === "In ritardo" ? "late" : "";
 
             function card(item: DisplayItem): string {
-                return `<div class="pc" role="link" tabindex="0" data-id="${item.mediaId}" data-lang="${item.language}" title="${esc(item.title)} · Apri in Seanime">
+                return `<div class="pc" role="link" tabindex="0" data-id="${item.mediaId}" data-lang="${item.language}"${item.dayKey && item.status === "In arrivo" ? ` data-ts="${item.timestamp}"` : ""} title="${esc(item.title)} · Apri in Seanime">
                     <div class="img">${item.image ? `<img src="${esc(item.image)}" alt="" loading="lazy">` : ""}
                         <div class="badges"><span class="lang ${item.language}">${item.language}</span><span class="st ${statusClass(item.status)}">${esc(item.status)}</span></div>
-                        <div class="when">${item.time ? esc(item.time) : "—"}<small>Episodio ${item.episode}</small></div>
+                        <div class="when">${item.time ? esc(item.time) : "—"}<small>Episodio ${item.episode}<span class="rel"></span></small></div>
                     </div>
                     <div class="t">${esc(item.title)}</div>
                 </div>`;
@@ -316,16 +316,25 @@ function init() {
             }
             const defaultKey = groups.has(todayKey) ? todayKey : (firstKey || (undated.length ? "tbd" : ""));
 
+            // Prossime uscite (per il riquadro in alto): quando un episodio esce, la pagina
+            // passa da sola al successivo senza aspettare l'aggiornamento.
+            const upcoming = dated.filter(i => i.timestamp > nowTs).slice(0, 30).map(i => ({
+                id: i.mediaId, title: i.title, image: i.image || "", lang: i.language, ep: i.episode,
+                ts: i.timestamp, when: `${dayLabel(i.dayKey).split(" · ")[0]} alle ${i.time}`
+            }));
+            // JSON dentro <script>: niente "<" letterali, così un titolo non può chiudere il tag.
+            const upcomingJson = JSON.stringify(upcoming).replace(/</g, "\\u003c");
+
             const hero = next ? `
-                <div class="hero" role="link" tabindex="0" data-id="${next.mediaId}" title="Apri in Seanime">
-                    <div class="hbg">${next.image ? `<img src="${esc(next.image)}" alt="">` : ""}</div><div class="hgrad"></div>
+                <div class="hero" id="hero" role="link" tabindex="0" data-id="${next.mediaId}" title="Apri in Seanime">
+                    <div class="hbg"><img id="h-bg" src="${esc(next.image || "")}" alt=""></div><div class="hgrad"></div>
                     <div class="hin">
-                        ${next.image ? `<img class="hposter" src="${esc(next.image)}" alt="">` : ""}
+                        <img class="hposter" id="h-poster" src="${esc(next.image || "")}" alt="">
                         <div>
-                            <div class="eyebrow">Prossima uscita · ${esc(dayLabel(next.dayKey).split(" · ")[0])} alle ${esc(next.time)}</div>
-                            <h2>${esc(next.title)}</h2>
-                            <div class="hm"><span class="lang ${next.language}">${next.language}</span> Episodio ${next.episode}</div>
-                            <div class="count" data-ts="${next.timestamp}"></div>
+                            <div class="eyebrow" id="h-when">Prossima uscita · ${esc(dayLabel(next.dayKey).split(" · ")[0])} alle ${esc(next.time)}</div>
+                            <h2 id="h-title">${esc(next.title)}</h2>
+                            <div class="hm"><span class="lang ${next.language}" id="h-lang">${next.language}</span> <span id="h-ep">Episodio ${next.episode}</span></div>
+                            <div class="count" id="h-count"></div>
                         </div>
                     </div>
                 </div>` : "";
@@ -360,7 +369,10 @@ function init() {
                 .count div{background:rgb(255 255 255 / .1);border:1px solid rgb(255 255 255 / .15);border-radius:10px;padding:8px 12px;text-align:center;min-width:64px}
                 .count b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
                 .count small{color:var(--muted);font-size:11px}
-                .count .live{min-width:0;font-weight:700;color:#86efac}
+                .count .live{min-width:0;font-weight:700;color:#86efac;padding:10px 14px}
+                .count .sec b{color:#fbbf24}
+                .when .rel{color:#fbbf24;font-weight:700}
+                .when .rel:not(:empty)::before{content:" · "}
 
                 /* Intestazione e strumenti */
                 .top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:18px;flex-wrap:wrap}
@@ -444,18 +456,65 @@ function init() {
                     });
                     apply();
 
-                    // Conto alla rovescia della prossima uscita
-                    var box = document.querySelector(".count");
+                    // Tempo reale: ogni secondo aggiorna il conto alla rovescia, passa alla
+                    // prossima uscita quando quella corrente esce e segna "Disponibile" sui poster.
+                    var upcoming = ${upcomingJson};
+                    var hero = document.getElementById("hero");
+                    var heroIdx = -1;
                     function pad(n) { return (n < 10 ? "0" : "") + n; }
-                    function tick() {
-                        if (!box) return;
-                        var s = Math.floor((Number(box.getAttribute("data-ts")) - Date.now()) / 1000);
-                        if (s <= 0) { box.innerHTML = '<div class="live">Uscito ora</div>'; return; }
-                        var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
-                        box.innerHTML = (d ? '<div><b>' + d + '</b><small>giorni</small></div>' : '') +
-                            '<div><b>' + pad(h) + '</b><small>ore</small></div><div><b>' + pad(m) + '</b><small>minuti</small></div>';
+                    function showHero(idx) {
+                        var it = upcoming[idx];
+                        heroIdx = idx;
+                        hero.setAttribute("data-id", it.id);
+                        document.getElementById("h-bg").src = it.image;
+                        document.getElementById("h-poster").src = it.image;
+                        document.getElementById("h-when").textContent = "Prossima uscita · " + it.when;
+                        document.getElementById("h-title").textContent = it.title;
+                        var lang = document.getElementById("h-lang");
+                        lang.textContent = it.lang; lang.className = "lang " + it.lang;
+                        document.getElementById("h-ep").textContent = "Episodio " + it.ep;
                     }
-                    tick(); setInterval(tick, 20000);
+                    function relText(ms) {
+                        var m = Math.ceil(ms / 60000);
+                        if (m >= 24 * 60) return "";
+                        if (m < 60) return "tra " + m + " min";
+                        return "tra " + Math.floor(m / 60) + " h " + pad(m % 60) + " min";
+                    }
+                    function tick() {
+                        var now = Date.now();
+                        // Riquadro "Prossima uscita"
+                        if (hero) {
+                            var idx = 0;
+                            while (idx < upcoming.length && upcoming[idx].ts <= now) idx++;
+                            var box = document.getElementById("h-count");
+                            if (idx >= upcoming.length) {
+                                box.innerHTML = '<div class="live">Tutte le uscite della settimana sono disponibili</div>';
+                            } else {
+                                if (idx !== heroIdx) showHero(idx);
+                                var s = Math.floor((upcoming[idx].ts - now) / 1000);
+                                var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+                                box.innerHTML = (d ? '<div><b>' + d + '</b><small>giorni</small></div>' : '') +
+                                    '<div><b>' + pad(h) + '</b><small>ore</small></div>' +
+                                    '<div><b>' + pad(m) + '</b><small>minuti</small></div>' +
+                                    '<div class="sec"><b>' + pad(sec) + '</b><small>secondi</small></div>';
+                            }
+                        }
+                        // Poster: "tra 2 h 10 min" e passaggio a "Disponibile" all'orario di uscita
+                        document.querySelectorAll(".pc[data-ts]").forEach(function (c) {
+                            var left = Number(c.getAttribute("data-ts")) - now;
+                            var rel = c.querySelector(".rel");
+                            if (left <= 0) {
+                                var st = c.querySelector(".st");
+                                st.textContent = "Disponibile"; st.className = "st ok";
+                                if (rel) rel.textContent = "";
+                                c.removeAttribute("data-ts");
+                            } else if (rel) {
+                                rel.textContent = relText(left);
+                            }
+                        });
+                    }
+                    tick();
+                    setInterval(tick, 1000);
 
                     // Tasto Aggiorna -> il plugin riceve "refresh"
                     var btn = document.getElementById("refresh");
