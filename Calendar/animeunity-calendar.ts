@@ -48,6 +48,8 @@ function init() {
         const ITEMS_KEY = "animeunity-calendar-page-items-v3";
         const UPDATED_KEY = "animeunity-calendar-page-updated";
         const ERROR_KEY = "animeunity-calendar-page-error";
+        const EXTENSION_ID = "animeunity-calendar-it"; // deve coincidere con "id" del manifest
+        const HOME_MAX_PER_DAY = 5; // righe per giorno nel riquadro della Home
 
         // Stati della lista da NON mostrare. Si escludono solo questi (e non si
         // elencano quelli voluti) perché Seanime passa lo stato come valore Go,
@@ -248,20 +250,94 @@ function init() {
                 <a class="au" href="${esc(item.animeUrl)}" target="_blank" rel="noreferrer">AnimeUnity ↗</a></div></div></div>`;
         }
 
-        function renderPage(allItems: DisplayItem[], updated: string, error: string): string {
-            // Solo fino a domenica; le uscite senza data restano in fondo.
-            // Il filtro è qui (e non al download) così vale anche per i dati in cache.
+        // Solo fino a domenica; le uscite senza data restano in fondo.
+        // Il filtro è al momento del disegno (e non al download) così vale anche per la cache.
+        function weekItems(allItems: DisplayItem[]): DisplayItem[] {
             const limit = endOfWeek(new Date());
-            const items = allItems.filter(i => !i.dayKey || i.timestamp <= limit);
+            return allItems.filter(i => !i.dayKey || i.timestamp <= limit);
+        }
+
+        function groupByDay(items: DisplayItem[]): Map<string, DisplayItem[]> {
+            const groups = new Map<string, DisplayItem[]>();
+            for (const item of items) {
+                const list = groups.get(item.dayKey) || [];
+                list.push(item);
+                groups.set(item.dayKey, list);
+            }
+            return groups;
+        }
+
+        // Script comune alle due viste: clic su un elemento con data-id -> pagina
+        // dell'anime in Seanime; clic su [data-open-page] -> pagina completa.
+        const CLICK_SCRIPT = `<script>
+            function openAnime(el) {
+                var id = Number(el.getAttribute("data-id"));
+                if (id && window.webview) window.webview.send("open-anime", { id: id });
+            }
+            document.addEventListener("click", function (e) {
+                if (e.target.closest(".au")) return; // il link AnimeUnity apre il browser
+                if (e.target.closest("[data-open-page]")) {
+                    e.preventDefault();
+                    if (window.webview) window.webview.send("open-page", {});
+                    return;
+                }
+                var el = e.target.closest("[data-id]");
+                if (el) openAnime(el);
+            });
+            document.addEventListener("keydown", function (e) {
+                var el = e.target.closest && e.target.closest("[data-id]");
+                if (el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openAnime(el); }
+            });
+        </script>`;
+
+        // Riquadro compatto per la Home: una colonna per giorno fino a domenica.
+        function renderHome(allItems: DisplayItem[], error: string): string {
+            const groups = groupByDay(weekItems(allItems).filter(i => i.dayKey));
+            let columns = "";
+            for (const [dayKey, list] of groups) {
+                const rows = list.slice(0, HOME_MAX_PER_DAY).map(item => `
+                    <div class="row" role="link" tabindex="0" data-id="${item.mediaId}" title="${esc(item.title)} · Apri in Seanime">
+                        ${item.image ? `<img src="${esc(item.image)}" alt="" loading="lazy">` : `<div class="ph"></div>`}
+                        <div class="info"><div class="t">${esc(item.title)}</div>
+                        <div class="m"><span class="lang ${item.language === "ITA" ? "ita" : ""}">${item.language}</span> Ep. ${item.episode} · ${esc(item.time)}</div></div>
+                    </div>`).join("");
+                const more = list.length > HOME_MAX_PER_DAY
+                    ? `<a href="#" class="more" data-open-page>+${list.length - HOME_MAX_PER_DAY} altri</a>` : "";
+                columns += `<div class="col"><div class="day">${esc(dayLabel(dayKey))}</div>${rows}${more}</div>`;
+            }
+            if (!columns) {
+                columns = `<div class="none">${error ? "Non riesco ad aggiornare: " + esc(error) : "Nessuna uscita della tua lista da qui a domenica."}</div>`;
+            }
+
+            return `<!doctype html><html lang="it"><head><meta charset="utf-8"><style>
+                *{box-sizing:border-box}
+                html,body{margin:0;background:transparent;color:#f3f4f6;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color-scheme:dark}
+                body{padding:8px 0 12px}
+                .head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+                .head h2{margin:0;font-size:20px}.head a{color:#f59e0b;font-size:14px;font-weight:600;text-decoration:none}
+                .strip{display:flex;gap:12px;overflow-x:auto;padding-bottom:6px;scrollbar-width:thin}
+                .col{flex:0 0 250px;background:#191a1f;border:1px solid #2a2b31;border-radius:12px;padding:10px}
+                .day{font-weight:700;font-size:14px;margin-bottom:8px;color:#f59e0b}
+                .row{display:flex;gap:9px;align-items:center;padding:5px;border-radius:8px;cursor:pointer}
+                .row:hover,.row:focus{background:#25262b;outline:none}
+                .row img,.ph{width:34px;height:48px;object-fit:cover;border-radius:5px;background:#25262b;flex:none}
+                .info{min-width:0}.t{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+                .m{font-size:12px;color:#a1a1aa;margin-top:3px}
+                .lang{font-size:10px;font-weight:700;padding:1px 5px;border-radius:4px;background:#3f3f46;color:#e4e4e7}
+                .lang.ita{background:#1e3a8a;color:#bfdbfe}
+                .more{display:block;margin-top:6px;font-size:12px;color:#a1a1aa;text-decoration:none;padding-left:5px}.more:hover{color:#f59e0b}
+                .none{color:#a1a1aa;font-size:14px;padding:14px;background:#191a1f;border:1px solid #2a2b31;border-radius:12px;width:100%}
+            </style></head><body>
+                <div class="head"><h2>📅 Uscite AnimeUnity della settimana</h2><a href="#" data-open-page>Vedi tutto →</a></div>
+                <div class="strip">${columns}</div>
+            ${CLICK_SCRIPT}</body></html>`;
+        }
+
+        function renderPage(allItems: DisplayItem[], updated: string, error: string): string {
+            const items = weekItems(allItems);
             let body = "";
             if (items.length) {
-                const groups = new Map<string, DisplayItem[]>();
-                for (const item of items) {
-                    const list = groups.get(item.dayKey) || [];
-                    list.push(item);
-                    groups.set(item.dayKey, list);
-                }
-                for (const [dayKey, list] of groups) {
+                for (const [dayKey, list] of groupByDay(items)) {
                     const label = dayKey ? dayLabel(dayKey) : "Data da definire";
                     body += `<section><h3>${esc(label)} <span>${list.length}</span></h3><div class="grid">${list.map(renderCard).join("")}</div></section>`;
                 }
@@ -303,21 +379,7 @@ function init() {
                 .error{border-color:#7f1d1d;color:#fecaca}
                 @media(max-width:600px){body{padding:18px}.top{align-items:start;flex-direction:column}}
             </style></head><body><div class="top"><div><div class="eyebrow">Plugin indipendente</div><h1>Palinsesto AnimeUnity</h1><div class="updated">Aggiornato: ${esc(updated)} · solo titoli della tua lista SeaAnime</div></div><div class="count">${items.length} uscite</div></div>${message}${body}
-            <script>
-                function openAnime(card) {
-                    var id = Number(card.getAttribute("data-id"));
-                    if (id && window.webview) window.webview.send("open-anime", { id: id });
-                }
-                document.addEventListener("click", function (e) {
-                    if (e.target.closest(".au")) return; // il link AnimeUnity fa il suo lavoro
-                    var card = e.target.closest(".card");
-                    if (card) openAnime(card);
-                });
-                document.addEventListener("keydown", function (e) {
-                    var card = e.target.closest && e.target.closest(".card");
-                    if (card && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openAnime(card); }
-                });
-            </script></body></html>`;
+            ${CLICK_SCRIPT}</body></html>`;
         }
 
         async function refreshCalendar() {
@@ -354,6 +416,7 @@ function init() {
                 $store.set(ERROR_KEY, message);
             }
             page.update();
+            home.update();
         }
 
         // I dati salvati rendono la pagina utile subito dopo un riavvio.
@@ -380,13 +443,31 @@ function init() {
             $store.get(ERROR_KEY) || ""
         ));
 
-        // La pagina invia "open-anime" con l'ID AniList: apriamo la scheda in Seanime.
-        page.channel.on("open-anime", (payload: any) => {
+        // Riquadro nella Home, subito sotto la barra in alto.
+        const home = ctx.newWebview({
+            slot: "after-home-screen-toolbar",
+            fullWidth: true,
+            autoHeight: true
+        });
+
+        home.setContent(() => renderHome(
+            $store.get(ITEMS_KEY) || [],
+            $store.get(ERROR_KEY) || ""
+        ));
+
+        // Le viste inviano "open-anime" con l'ID AniList: apriamo la scheda in Seanime.
+        const openAnime = (payload: any) => {
             const id = Number(payload?.id);
             if (Number.isFinite(id) && id > 0) {
                 ctx.screen.navigateTo("/entry", { id: String(id) });
             }
-        });
+        };
+        // "open-page": apre la pagina completa della barra laterale.
+        const openPage = () => ctx.screen.navigateTo("/webview", { id: EXTENSION_ID });
+
+        page.channel.on("open-anime", openAnime);
+        home.channel.on("open-anime", openAnime);
+        home.channel.on("open-page", openPage);
 
         await refreshCalendar();
         ctx.setInterval(() => refreshCalendar(), 30 * 60 * 1000);
