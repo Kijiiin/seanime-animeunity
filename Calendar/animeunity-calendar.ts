@@ -28,6 +28,7 @@ type Release = {
 };
 
 type DisplayItem = {
+    mediaId: number;   // ID AniList, serve per aprire la pagina dell'anime in Seanime
     title: string;
     animeUrl: string;
     image?: string;
@@ -44,7 +45,7 @@ function init() {
         // AnimeUnity cambia dominio spesso (.cx ora reindirizza a .cv):
         // si prova il primo, poi gli altri. Vanno anche nella allowlist del manifest.
         const BASE_URLS = ["https://animeunity.cv", "https://animeunity.cx"];
-        const ITEMS_KEY = "animeunity-calendar-page-items-v2";
+        const ITEMS_KEY = "animeunity-calendar-page-items-v3";
         const UPDATED_KEY = "animeunity-calendar-page-updated";
         const ERROR_KEY = "animeunity-calendar-page-error";
 
@@ -82,6 +83,13 @@ function init() {
             if (dayKey === dayKeyOf(today)) return `Oggi · ${base}`;
             if (dayKey === dayKeyOf(tomorrow)) return `Domani · ${base}`;
             return base.charAt(0).toUpperCase() + base.slice(1);
+        }
+
+        // Fine della settimana: domenica alle 23:59:59 (settimana lunedì-domenica).
+        // Se oggi è domenica, è la fine di oggi.
+        function endOfWeek(now: Date): number {
+            const daysToSunday = (7 - now.getDay()) % 7;
+            return new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysToSunday, 23, 59, 59, 999).getTime();
         }
 
         function normalize(value: string): string {
@@ -207,6 +215,7 @@ function init() {
                     seen.add(key);
 
                     output.push({
+                        mediaId: Number(media.id),
                         title,
                         animeUrl: `${base}/anime/${anime.id}-${anime.slug}`,
                         image: anime.images?.poster,
@@ -229,14 +238,21 @@ function init() {
                 ? `<img src="${esc(item.image)}" alt="" loading="lazy">`
                 : `<div class="placeholder">📺</div>`;
             const statusClass = item.status === "Disponibile" ? "available" : item.status === "In ritardo" ? "late" : "";
-            return `<a class="card" href="${esc(item.animeUrl)}" target="_blank" rel="noreferrer">
+            // Clic sulla scheda: apre la pagina dell'anime in Seanime.
+            // Il link piccolo "AnimeUnity ↗" apre invece il sito nel browser.
+            return `<div class="card" role="link" tabindex="0" data-id="${item.mediaId}" title="Apri in Seanime">
                 ${image}<div class="content">
                 <div class="meta"><span class="lang ${item.language === "ITA" ? "ita" : ""}">${item.language}</span>${item.time ? `<span>${esc(item.time)}</span>` : ""}</div>
                 <h2>${esc(item.title)}</h2><p>Episodio ${item.episode}</p>
-                <span class="status ${statusClass}">${esc(item.status)}</span></div></a>`;
+                <div class="bottom"><span class="status ${statusClass}">${esc(item.status)}</span>
+                <a class="au" href="${esc(item.animeUrl)}" target="_blank" rel="noreferrer">AnimeUnity ↗</a></div></div></div>`;
         }
 
-        function renderPage(items: DisplayItem[], updated: string, error: string): string {
+        function renderPage(allItems: DisplayItem[], updated: string, error: string): string {
+            // Solo fino a domenica; le uscite senza data restano in fondo.
+            // Il filtro è qui (e non al download) così vale anche per i dati in cache.
+            const limit = endOfWeek(new Date());
+            const items = allItems.filter(i => !i.dayKey || i.timestamp <= limit);
             let body = "";
             if (items.length) {
                 const groups = new Map<string, DisplayItem[]>();
@@ -250,7 +266,7 @@ function init() {
                     body += `<section><h3>${esc(label)} <span>${list.length}</span></h3><div class="grid">${list.map(renderCard).join("")}</div></section>`;
                 }
             } else {
-                body = `<div class="empty"><h2>Nessuna uscita trovata</h2><p>Il calendario AnimeUnity è stato letto, ma non ci sono titoli corrispondenti nella tua lista (In corso, Da guardare, In pausa) per il periodo mostrato.</p></div>`;
+                body = `<div class="empty"><h2>Nessuna uscita trovata</h2><p>Il calendario AnimeUnity è stato letto, ma non ci sono titoli corrispondenti nella tua lista (In corso, Da guardare, In pausa) da oggi a domenica.</p></div>`;
             }
 
             const message = error
@@ -269,7 +285,7 @@ function init() {
                 h3{font-size:17px;margin:0 0 12px;display:flex;align-items:center;gap:8px}
                 h3 span{font-size:12px;color:#a1a1aa;background:#27272a;border-radius:99px;padding:2px 8px;font-weight:600}
                 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
-                .card{display:flex;height:150px;color:inherit;text-decoration:none;background:#191a1f;border:1px solid #2a2b31;border-radius:14px;overflow:hidden;transition:border-color .16s,transform .16s}
+                .card{display:flex;height:150px;color:inherit;text-decoration:none;cursor:pointer;background:#191a1f;border:1px solid #2a2b31;border-radius:14px;overflow:hidden;transition:border-color .16s,transform .16s}
                 .card:hover{border-color:#f59e0b;transform:translateY(-2px)}
                 img,.placeholder{width:100px;min-width:100px;height:100%;object-fit:cover;background:#25262b;display:block}
                 .placeholder{display:grid;place-items:center;font-size:32px}
@@ -279,12 +295,29 @@ function init() {
                 .lang.ita{background:#1e3a8a;color:#bfdbfe}
                 h2{font-size:15px;line-height:1.25;margin:8px 0 4px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
                 p{margin:0;color:#c4c4cc;font-size:14px}
-                .status{align-self:flex-start;margin-top:auto;padding:3px 8px;border-radius:99px;background:#3f3f46;color:#e4e4e7;font-size:12px}
+                .bottom{margin-top:auto;display:flex;justify-content:space-between;align-items:center;gap:8px}
+                .au{font-size:12px;color:#a1a1aa;text-decoration:none}.au:hover{color:#f59e0b}
+                .status{align-self:flex-start;padding:3px 8px;border-radius:99px;background:#3f3f46;color:#e4e4e7;font-size:12px}
                 .status.available{background:#14532d;color:#bbf7d0}.status.late{background:#7c2d12;color:#fed7aa}
                 .empty,.error{border-radius:14px;padding:22px;background:#191a1f;border:1px solid #2a2b31;margin-top:24px}
                 .error{border-color:#7f1d1d;color:#fecaca}
                 @media(max-width:600px){body{padding:18px}.top{align-items:start;flex-direction:column}}
-            </style></head><body><div class="top"><div><div class="eyebrow">Plugin indipendente</div><h1>Palinsesto AnimeUnity</h1><div class="updated">Aggiornato: ${esc(updated)} · solo titoli della tua lista SeaAnime</div></div><div class="count">${items.length} uscite</div></div>${message}${body}</body></html>`;
+            </style></head><body><div class="top"><div><div class="eyebrow">Plugin indipendente</div><h1>Palinsesto AnimeUnity</h1><div class="updated">Aggiornato: ${esc(updated)} · solo titoli della tua lista SeaAnime</div></div><div class="count">${items.length} uscite</div></div>${message}${body}
+            <script>
+                function openAnime(card) {
+                    var id = Number(card.getAttribute("data-id"));
+                    if (id && window.webview) window.webview.send("open-anime", { id: id });
+                }
+                document.addEventListener("click", function (e) {
+                    if (e.target.closest(".au")) return; // il link AnimeUnity fa il suo lavoro
+                    var card = e.target.closest(".card");
+                    if (card) openAnime(card);
+                });
+                document.addEventListener("keydown", function (e) {
+                    var card = e.target.closest && e.target.closest(".card");
+                    if (card && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openAnime(card); }
+                });
+            </script></body></html>`;
         }
 
         async function refreshCalendar() {
@@ -346,6 +379,14 @@ function init() {
             $store.get(UPDATED_KEY) || "Mai",
             $store.get(ERROR_KEY) || ""
         ));
+
+        // La pagina invia "open-anime" con l'ID AniList: apriamo la scheda in Seanime.
+        page.channel.on("open-anime", (payload: any) => {
+            const id = Number(payload?.id);
+            if (Number.isFinite(id) && id > 0) {
+                ctx.screen.navigateTo("/entry", { id: String(id) });
+            }
+        });
 
         await refreshCalendar();
         ctx.setInterval(() => refreshCalendar(), 30 * 60 * 1000);
