@@ -2,7 +2,8 @@
  * Palinsesto AnimeUnity — plugin SeaAnime indipendente.
  *
  * Non modifica il Release Schedule di SeaAnime. Aggiunge invece una pagina
- * propria nella barra laterale, filtrata sui titoli della lista dell'utente.
+ * propria nella barra laterale con i prossimi 7 giorni del palinsesto: di base
+ * filtrata sui titoli della lista dell'utente, con un interruttore per vedere tutto.
  *
  * IMPORTANTE: Seanime converte in stringa il callback di $ui.register e lo
  * riesegue in un contesto separato. Tutto ciò che il callback usa (costanti,
@@ -28,7 +29,8 @@ type Release = {
 };
 
 type DisplayItem = {
-    mediaId: number;   // ID AniList, serve per aprire la pagina dell'anime in Seanime
+    mediaId: number;   // ID AniList, serve per aprire la pagina dell'anime in Seanime (0 se ignoto)
+    inList: boolean;   // true se il titolo è nella lista dell'utente
     title: string;
     animeUrl: string;
     image?: string;
@@ -45,10 +47,14 @@ function init() {
         // AnimeUnity cambia dominio spesso (.cx ora reindirizza a .cv):
         // si prova il primo, poi gli altri. Vanno anche nella allowlist del manifest.
         const BASE_URLS = ["https://animeunity.cv", "https://animeunity.cx"];
-        const ITEMS_KEY = "animeunity-calendar-page-items-v3";
+        // v4: ora si salvano tutte le uscite (anche fuori lista) con il campo inList.
+        const ITEMS_KEY = "animeunity-calendar-page-items-v4";
         const UPDATED_KEY = "animeunity-calendar-page-updated";
         const ERROR_KEY = "animeunity-calendar-page-error";
+        const NOTICE_KEY = "animeunity-calendar-page-notice";
         const REFRESHING_KEY = "animeunity-calendar-page-refreshing";
+        // Vista scelta dall'utente: "list" (solo la sua lista, predefinita) o "all".
+        const VIEW_KEY = "animeunity-calendar-page-view";
 
         // Stati della lista da NON mostrare. Si escludono solo questi (e non si
         // elencano quelli voluti) perché Seanime passa lo stato come valore Go,
@@ -86,11 +92,13 @@ function init() {
             return base.charAt(0).toUpperCase() + base.slice(1);
         }
 
-        // Fine della settimana: domenica alle 23:59:59 (settimana lunedì-domenica).
-        // Se oggi è domenica, è la fine di oggi.
-        function endOfWeek(now: Date): number {
-            const daysToSunday = (7 - now.getDay()) % 7;
-            return new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysToSunday, 23, 59, 59, 999).getTime();
+        // Sempre 7 giorni a partire da oggi (giovedì -> da giovedì a mercoledì).
+        function nextSevenDays(now: Date): string[] {
+            const keys: string[] = [];
+            for (let i = 0; i < 7; i++) {
+                keys.push(dayKeyOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i)));
+            }
+            return keys;
         }
 
         function normalize(value: string): string {
@@ -171,7 +179,9 @@ function init() {
             return { byId, byTitle, lists: lists.length, total };
         }
 
-        function calendarItems(calendar: Record<string, Release[]>, index: ReturnType<typeof buildIndex>, base: string): DisplayItem[] {
+        // Restituisce TUTTE le uscite; inList dice se il titolo è nella lista dell'utente.
+        // index può essere null se la lista non è leggibile: allora inList è sempre false.
+        function calendarItems(calendar: Record<string, Release[]>, index: ReturnType<typeof buildIndex> | null, base: string): DisplayItem[] {
             const output: DisplayItem[] = [];
             const seen = new Set<string>();
 
@@ -188,14 +198,15 @@ function init() {
 
                     // 1) ID AniList dal poster (preciso)  2) titolo (ripiego)
                     const anilistId = anilistIdFromPoster(anime.images?.poster);
-                    let media = anilistId ? index.byId.get(anilistId) : undefined;
-                    if (!media && !anilistId) {
+                    let media = index && anilistId ? index.byId.get(anilistId) : undefined;
+                    if (index && !media && !anilistId) {
                         for (const t of candidates) {
                             media = index.byTitle.get(normalize(t));
                             if (media) break;
                         }
                     }
-                    if (!media) continue;
+                    // Fuori lista: l'ID dal poster basta comunque ad aprire la scheda in Seanime.
+                    const mediaId = media ? Number(media.id) : (anilistId || 0);
 
                     // Se l'episodio è già uscito, AnimeUnity mette in nextEpisodeNumber
                     // il successivo: mostriamo invece l'ultimo uscito.
@@ -216,7 +227,8 @@ function init() {
                     seen.add(key);
 
                     output.push({
-                        mediaId: Number(media.id),
+                        mediaId,
+                        inList: !!media,
                         title,
                         animeUrl: `${base}/anime/${anime.id}-${anime.slug}`,
                         image: anime.images?.poster,
@@ -232,13 +244,6 @@ function init() {
                 }
             }
             return output.sort((a, b) => a.timestamp - b.timestamp || a.title.localeCompare(b.title));
-        }
-
-        // Solo fino a domenica; le uscite senza data restano in fondo.
-        // Il filtro è al momento del disegno (e non al download) così vale anche per la cache.
-        function weekItems(allItems: DisplayItem[]): DisplayItem[] {
-            const limit = endOfWeek(new Date());
-            return allItems.filter(i => !i.dayKey || i.timestamp <= limit);
         }
 
         function groupByDay(items: DisplayItem[]): Map<string, DisplayItem[]> {
@@ -268,27 +273,31 @@ function init() {
         </script>`;
 
         // Pagina del plugin, design "Poster": in alto la prossima uscita con conto alla
-        // rovescia, sotto i giorni come schede e una griglia di poster come le card di
-        // Seanime. Filtri SUB/ITA e cambio giorno sono gestiti dentro la pagina (JS).
-        function renderPage(allItems: DisplayItem[], updated: string, error: string, refreshing: boolean): string {
-            const items = weekItems(allItems);
+        // rovescia, sotto i 7 giorni come schede e una griglia di poster come le card di
+        // Seanime. Vista "La mia lista"/"Tutte", filtri SUB/ITA e cambio giorno sono
+        // gestiti dentro la pagina (JS), senza ridisegnare.
+        function renderPage(allItems: DisplayItem[], updated: string, error: string, notice: string, refreshing: boolean, view: string): string {
+            const now = new Date();
+            const dayKeys = nextSevenDays(now);
+            const inWindow = new Set(dayKeys);
+            // Il filtro è al momento del disegno (e non al download) così vale anche per la cache.
+            const items = allItems.filter(i => !i.dayKey || inWindow.has(i.dayKey));
             const dated = items.filter(i => i.dayKey);
             const undated = items.filter(i => !i.dayKey);
             const groups = groupByDay(dated);
-            const todayKey = dayKeyOf(new Date());
+            const todayKey = dayKeys[0];
             const nowTs = Date.now();
-            const next = dated.find(i => i.timestamp > nowTs);
 
-            const now = new Date();
-            const mondayOffset = (now.getDay() + 6) % 7;
-            const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - mondayOffset);
-            const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
-            const range = `${monday.getDate()} ${MONTHS[monday.getMonth()]} – ${sunday.getDate()} ${MONTHS[sunday.getMonth()]}`;
+            const last = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 6);
+            const range = `${now.getDate()} ${MONTHS[now.getMonth()]} – ${last.getDate()} ${MONTHS[last.getMonth()]}`;
 
             const statusClass = (st: string) => st === "Disponibile" ? "ok" : st === "In ritardo" ? "late" : "";
 
             function card(item: DisplayItem): string {
-                return `<div class="pc" role="link" tabindex="0" data-id="${item.mediaId}" data-lang="${item.language}"${item.dayKey && item.status === "In arrivo" ? ` data-ts="${item.timestamp}"` : ""} title="${esc(item.title)} · Apri in Seanime">
+                const open = item.mediaId > 0
+                    ? ` role="link" tabindex="0" data-id="${item.mediaId}" title="${esc(item.title)} · Apri in Seanime"`
+                    : ` title="${esc(item.title)}"`;
+                return `<div class="pc${item.inList ? " mine" : ""}"${open} data-lang="${item.language}" data-mine="${item.inList ? 1 : 0}"${item.dayKey && item.status === "In arrivo" ? ` data-ts="${item.timestamp}"` : ""}>
                     <div class="img">${item.image ? `<img src="${esc(item.image)}" alt="" loading="lazy">` : ""}
                         <div class="badges"><span class="lang ${item.language}">${item.language}</span><span class="st ${statusClass(item.status)}">${esc(item.status)}</span></div>
                         <div class="when">${item.time ? esc(item.time) : "—"}<small>Episodio ${item.episode}<span class="rel"></span></small></div>
@@ -297,51 +306,51 @@ function init() {
                 </div>`;
             }
 
-            // Schede dei giorni + pannelli corrispondenti
+            // Sempre 7 schede (anche i giorni senza uscite) + "Da definire" se serve.
+            // Il numero di uscite di ogni scheda lo aggiorna la pagina in base ai filtri.
             const tabs: string[] = [];
             const panels: string[] = [];
-            let firstKey = "";
-            for (const [dayKey, list] of groups) {
-                if (!firstKey) firstKey = dayKey;
+            for (const dayKey of dayKeys) {
+                const list = groups.get(dayKey) || [];
                 const label = dayLabel(dayKey);
                 const parts = label.split(" · ");
                 const name = parts.length > 1 ? parts[0] : label.split(" ")[0];
                 const date = parts.length > 1 ? parts[1].split(" ").slice(1).join(" ") : label.split(" ").slice(1).join(" ");
-                tabs.push(`<button class="tab" data-k="${dayKey}"><span class="nm">${esc(name)}</span><small>${esc(date)} · ${list.length}</small></button>`);
+                tabs.push(`<button class="tab" data-k="${dayKey}"><span class="nm">${esc(name)}</span><small>${esc(date)} · <span class="cnt">${list.length}</span></small></button>`);
                 panels.push(`<div class="panel" data-k="${dayKey}"><div class="posters">${list.map(card).join("")}</div></div>`);
             }
             if (undated.length) {
-                tabs.push(`<button class="tab" data-k="tbd"><span class="nm">Da definire</span><small>senza data · ${undated.length}</small></button>`);
+                tabs.push(`<button class="tab" data-k="tbd"><span class="nm">Da definire</span><small>senza data · <span class="cnt">${undated.length}</span></small></button>`);
                 panels.push(`<div class="panel" data-k="tbd"><div class="posters">${undated.map(card).join("")}</div></div>`);
             }
-            const defaultKey = groups.has(todayKey) ? todayKey : (firstKey || (undated.length ? "tbd" : ""));
 
-            // Prossime uscite (per il riquadro in alto): quando un episodio esce, la pagina
-            // passa da sola al successivo senza aspettare l'aggiornamento.
-            const upcoming = dated.filter(i => i.timestamp > nowTs).slice(0, 30).map(i => ({
+            // Prossime uscite (per il riquadro in alto): la pagina sceglie la prima che
+            // rispetta i filtri e, quando esce, passa da sola alla successiva.
+            const upcoming = dated.filter(i => i.timestamp > nowTs).map(i => ({
                 id: i.mediaId, title: i.title, image: i.image || "", lang: i.language, ep: i.episode,
-                ts: i.timestamp, when: `${dayLabel(i.dayKey).split(" · ")[0]} alle ${i.time}`
+                mine: i.inList, ts: i.timestamp, when: `${dayLabel(i.dayKey).split(" · ")[0]} alle ${i.time}`
             }));
             // JSON dentro <script>: niente "<" letterali, così un titolo non può chiudere il tag.
             const upcomingJson = JSON.stringify(upcoming).replace(/</g, "\\u003c");
 
-            const hero = next ? `
-                <div class="hero" id="hero" role="link" tabindex="0" data-id="${next.mediaId}" title="Apri in Seanime">
-                    <div class="hbg"><img id="h-bg" src="${esc(next.image || "")}" alt=""></div><div class="hgrad"></div>
+            // Il contenuto vero lo riempie la pagina (showHero) in base ai filtri.
+            const hero = upcoming.length ? `
+                <div class="hero" id="hero" role="link" tabindex="0" title="Apri in Seanime" style="display:none">
+                    <div class="hbg"><img id="h-bg" src="" alt=""></div><div class="hgrad"></div>
                     <div class="hin">
-                        <img class="hposter" id="h-poster" src="${esc(next.image || "")}" alt="">
+                        <img class="hposter" id="h-poster" src="" alt="">
                         <div>
-                            <div class="eyebrow" id="h-when">Prossima uscita · ${esc(dayLabel(next.dayKey).split(" · ")[0])} alle ${esc(next.time)}</div>
-                            <h2 id="h-title">${esc(next.title)}</h2>
-                            <div class="hm"><span class="lang ${next.language}" id="h-lang">${next.language}</span> <span id="h-ep">Episodio ${next.episode}</span></div>
+                            <div class="eyebrow" id="h-when"></div>
+                            <h2 id="h-title"></h2>
+                            <div class="hm"><span class="lang" id="h-lang"></span> <span id="h-ep"></span></div>
                             <div class="count" id="h-count"></div>
                         </div>
                     </div>
                 </div>` : "";
 
-            const message = error ? `<div class="error"><b>Non riesco ad aggiornare:</b> ${esc(error)}</div>` : "";
-            const empty = !items.length
-                ? `<div class="empty"><h2>Nessuna uscita trovata</h2><p>Il calendario AnimeUnity è stato letto, ma non ci sono titoli della tua lista (In corso, Da guardare, In pausa) da oggi a domenica.</p></div>` : "";
+            const message = (error ? `<div class="error"><b>Non riesco ad aggiornare:</b> ${esc(error)}</div>` : "")
+                + (notice ? `<div class="error warn"><b>Attenzione:</b> ${esc(notice)}</div>` : "");
+            const isAll = view === "all";
 
             return `<!doctype html><html lang="it"><head><meta charset="utf-8"><style>
                 :root{--line:rgb(255 255 255 / .09);--panel:rgb(255 255 255 / .04);--muted:#9ca3af;--accent:#f59e0b;--ita:#2563eb}
@@ -369,7 +378,6 @@ function init() {
                 .count div{background:rgb(255 255 255 / .1);border:1px solid rgb(255 255 255 / .15);border-radius:10px;padding:8px 12px;text-align:center;min-width:64px}
                 .count b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
                 .count small{color:var(--muted);font-size:11px}
-                .count .live{min-width:0;font-weight:700;color:#86efac;padding:10px 14px}
                 .count .sec b{color:#fbbf24}
                 .when .rel{color:#fbbf24;font-weight:700}
                 .when .rel:not(:empty)::before{content:" · "}
@@ -378,7 +386,14 @@ function init() {
                 .top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:18px;flex-wrap:wrap}
                 .top h1{margin:0;font-size:28px;font-weight:800;letter-spacing:-.01em}
                 .top .sub{color:var(--muted);font-size:14px;margin-top:4px}
+                .legend{display:none;color:var(--accent);font-weight:600}
+                .view-all .legend{display:inline}
                 .tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+                .seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:99px;padding:3px}
+                .sg{font:inherit;font-size:13px;font-weight:700;color:#d1d5db;background:transparent;border:0;border-radius:99px;padding:5px 12px;cursor:pointer;display:flex;gap:6px;align-items:center}
+                .sg .n{font-size:11px;font-weight:700;padding:1px 6px;border-radius:99px;background:rgb(255 255 255 / .1)}
+                .sg.on{background:var(--accent);color:#000}.sg.on .n{background:rgb(0 0 0 / .18)}
+                .sep{width:1px;height:22px;background:var(--line);margin:0 2px}
                 .chip{font:inherit;font-size:13px;font-weight:600;color:#e5e7eb;background:var(--panel);border:1px solid var(--line);border-radius:99px;padding:6px 13px;cursor:pointer}
                 .chip.on{background:rgb(255 255 255 / .14);border-color:rgb(255 255 255 / .3)}
                 .btn{font:inherit;font-size:13px;font-weight:700;color:#000;background:#fff;border:0;border-radius:99px;padding:7px 14px;cursor:pointer;display:flex;gap:6px;align-items:center}
@@ -392,16 +407,20 @@ function init() {
                 .tab .nm{display:block;font-size:14px;font-weight:700}
                 .tab small{display:block;color:var(--muted);font-size:12px;margin-top:1px}
                 .tab:hover{background:rgb(255 255 255 / .08)}
-                .tab.on{background:#fff;color:#000;border-color:#fff}.tab.on small{color:#444}
+                .tab.zero{opacity:.5}
+                .tab.on{background:#fff;color:#000;border-color:#fff;opacity:1}.tab.on small{color:#444}
                 .panel{display:none}.panel.on{display:block}
 
                 /* Poster */
                 .posters{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:20px 18px}
-                .pc{cursor:pointer;outline:none}
+                .pc{outline:none}
+                .pc[data-id]{cursor:pointer}
                 .pc .img{position:relative;aspect-ratio:2/3;border-radius:12px;overflow:hidden;background:#2a2235;transition:transform .2s ease,box-shadow .2s ease}
-                .pc:hover .img,.pc:focus .img{transform:translateY(-4px);box-shadow:0 14px 30px -12px rgba(0,0,0,.8)}
+                .pc[data-id]:hover .img,.pc[data-id]:focus .img{transform:translateY(-4px);box-shadow:0 14px 30px -12px rgba(0,0,0,.8)}
                 .pc .img img{width:100%;height:100%;object-fit:cover;display:block}
                 .pc .img::after{content:"";position:absolute;inset:0;background:linear-gradient(to top,rgb(0 0 0 / .85),transparent 45%)}
+                .view-all .pc.mine .img{outline:2px solid var(--accent);outline-offset:-2px}
+                .view-all .pc.mine .t::before{content:"★ ";color:var(--accent)}
                 .badges{position:absolute;top:8px;left:8px;right:8px;display:flex;justify-content:space-between;gap:6px;z-index:1}
                 .when{position:absolute;left:10px;bottom:9px;z-index:1;font-weight:700;font-size:15px;font-variant-numeric:tabular-nums}
                 .when small{display:block;font-weight:500;color:#d1d5db;font-size:12px}
@@ -410,62 +429,81 @@ function init() {
                 .nores{color:var(--muted);font-size:14px;padding:12px 2px;display:none}
 
                 .empty,.error{border-radius:14px;padding:20px 22px;background:var(--panel);border:1px solid var(--line);margin-bottom:22px}
+                .empty{display:none}
                 .empty h2{margin:0 0 6px;font-size:18px}.empty p{margin:0;color:var(--muted)}
                 .error{border-color:#7f1d1d;background:rgb(127 29 29 / .25);color:#fecaca}
+                .error.warn{border-color:#78350f;background:rgb(120 53 15 / .25);color:#fde68a}
                 @media(max-width:700px){body{padding:18px}.hin{flex-direction:column;align-items:flex-start}.hero h2{font-size:24px}}
-            </style></head><body>
+            </style></head><body class="${isAll ? "view-all" : "view-list"}">
                 ${message}${hero}
                 <div class="top">
-                    <div><h1>Questa settimana</h1><div class="sub">Settimana ${esc(range)} · ${items.length} uscite dalla tua lista · aggiornato: ${esc(updated)}</div></div>
+                    <div><h1>Prossimi 7 giorni</h1><div class="sub">${esc(range)} · <span id="total">${items.length}</span> <span id="sum">uscite</span> · aggiornato: ${esc(updated)} <span class="legend">· ★ nella tua lista</span></div></div>
                     <div class="tools">
+                        <div class="seg" role="group" aria-label="Quali uscite mostrare">
+                            <button class="sg${isAll ? "" : " on"}" data-v="list" title="Solo i titoli della tua lista">La mia lista <span class="n" id="n-list"></span></button>
+                            <button class="sg${isAll ? " on" : ""}" data-v="all" title="Tutto il palinsesto AnimeUnity">Tutte <span class="n" id="n-all"></span></button>
+                        </div>
+                        <span class="sep"></span>
                         <button class="chip on" data-f="all">Tutti</button><button class="chip" data-f="SUB">SUB</button><button class="chip" data-f="ITA">ITA</button>
                         <button class="btn" id="refresh" ${refreshing ? "disabled" : ""}><span class="ic">⟳</span><span class="lb">${refreshing ? "Aggiorno…" : "Aggiorna"}</span></button>
                     </div>
                 </div>
-                ${empty}
+                <div class="empty" id="empty"><h2>Nessuna uscita trovata</h2><p id="empty-msg"></p></div>
                 <div class="tabs">${tabs.join("")}</div>
                 ${panels.join("")}
-                <div class="nores">Nessuna uscita con questo filtro in questo giorno.</div>
+                <div class="nores">Nessuna uscita con questi filtri in questo giorno.</div>
             ${CLICK_SCRIPT}
             <script>
                 (function () {
-                    var current = "${defaultKey}", filter = "all";
+                    var current = "${todayKey}", filter = "all", view = "${isAll ? "all" : "list"}";
                     var tabs = document.querySelectorAll(".tab"), panels = document.querySelectorAll(".panel");
                     var nores = document.querySelector(".nores");
-                    function apply() {
-                        tabs.forEach(function (t) { t.classList.toggle("on", t.getAttribute("data-k") === current); });
-                        var visible = 0;
-                        panels.forEach(function (p) {
-                            var on = p.getAttribute("data-k") === current;
-                            p.classList.toggle("on", on);
-                            p.querySelectorAll(".pc").forEach(function (c) {
-                                var show = filter === "all" || c.getAttribute("data-lang") === filter;
-                                c.style.display = show ? "" : "none";
-                                if (on && show) visible++;
-                            });
-                        });
-                        nores.style.display = panels.length && !visible ? "block" : "none";
-                    }
-                    tabs.forEach(function (t) { t.addEventListener("click", function () { current = t.getAttribute("data-k"); apply(); }); });
-                    document.querySelectorAll(".chip").forEach(function (c) {
-                        c.addEventListener("click", function () {
-                            filter = c.getAttribute("data-f");
-                            document.querySelectorAll(".chip").forEach(function (x) { x.classList.toggle("on", x === c); });
-                            apply();
-                        });
-                    });
-                    apply();
-
-                    // Tempo reale: ogni secondo aggiorna il conto alla rovescia, passa alla
-                    // prossima uscita quando quella corrente esce e segna "Disponibile" sui poster.
                     var upcoming = ${upcomingJson};
                     var hero = document.getElementById("hero");
                     var heroIdx = -1;
+
                     function pad(n) { return (n < 10 ? "0" : "") + n; }
+                    function langOk(lang) { return filter === "all" || lang === filter; }
+                    function matches(lang, mine) { return langOk(lang) && (view === "all" || mine); }
+
+                    function apply() {
+                        document.body.className = view === "all" ? "view-all" : "view-list";
+                        document.querySelectorAll(".sg").forEach(function (s) { s.classList.toggle("on", s.getAttribute("data-v") === view); });
+                        var visible = 0, total = 0, nList = 0, nAll = 0;
+                        panels.forEach(function (p) {
+                            var key = p.getAttribute("data-k"), on = key === current, count = 0;
+                            p.classList.toggle("on", on);
+                            p.querySelectorAll(".pc").forEach(function (c) {
+                                var lang = c.getAttribute("data-lang"), mine = c.getAttribute("data-mine") === "1";
+                                if (langOk(lang)) { nAll++; if (mine) nList++; }
+                                var show = matches(lang, mine);
+                                c.style.display = show ? "" : "none";
+                                if (show) { count++; total++; if (on) visible++; }
+                            });
+                            var tab = document.querySelector('.tab[data-k="' + key + '"]');
+                            if (tab) {
+                                tab.querySelector(".cnt").textContent = count;
+                                tab.classList.toggle("zero", !count);
+                            }
+                        });
+                        tabs.forEach(function (t) { t.classList.toggle("on", t.getAttribute("data-k") === current); });
+                        document.getElementById("n-list").textContent = nList;
+                        document.getElementById("n-all").textContent = nAll;
+                        document.getElementById("total").textContent = total;
+                        document.getElementById("sum").textContent = view === "all" ? "uscite in totale" : "uscite dalla tua lista";
+                        document.getElementById("empty").style.display = total ? "none" : "block";
+                        document.getElementById("empty-msg").textContent = view === "all"
+                            ? "Il palinsesto AnimeUnity non ha uscite con questi filtri nei prossimi 7 giorni."
+                            : "Nessun titolo della tua lista (In corso, Da guardare, In pausa) esce nei prossimi 7 giorni con questi filtri. Premi «Tutte» per vedere l'intero palinsesto.";
+                        nores.style.display = total && !visible ? "block" : "none";
+                        heroIdx = -1; // il riquadro in alto va ricalcolato con i nuovi filtri
+                        tick();
+                    }
+
                     function showHero(idx) {
                         var it = upcoming[idx];
                         heroIdx = idx;
-                        hero.setAttribute("data-id", it.id);
+                        if (it.id) hero.setAttribute("data-id", it.id); else hero.removeAttribute("data-id");
                         document.getElementById("h-bg").src = it.image;
                         document.getElementById("h-poster").src = it.image;
                         document.getElementById("h-when").textContent = "Prossima uscita · " + it.when;
@@ -480,26 +518,28 @@ function init() {
                         if (m < 60) return "tra " + m + " min";
                         return "tra " + Math.floor(m / 60) + " h " + pad(m % 60) + " min";
                     }
+                    // Tempo reale: ogni secondo aggiorna il conto alla rovescia, passa alla
+                    // prossima uscita quando quella corrente esce e segna "Disponibile" sui poster.
                     function tick() {
                         var now = Date.now();
-                        // Riquadro "Prossima uscita"
                         if (hero) {
-                            var idx = 0;
-                            while (idx < upcoming.length && upcoming[idx].ts <= now) idx++;
-                            var box = document.getElementById("h-count");
-                            if (idx >= upcoming.length) {
-                                box.innerHTML = '<div class="live">Tutte le uscite della settimana sono disponibili</div>';
+                            var idx = -1;
+                            for (var i = 0; i < upcoming.length; i++) {
+                                if (upcoming[i].ts > now && matches(upcoming[i].lang, upcoming[i].mine)) { idx = i; break; }
+                            }
+                            if (idx < 0) {
+                                hero.style.display = "none";
                             } else {
+                                hero.style.display = "";
                                 if (idx !== heroIdx) showHero(idx);
                                 var s = Math.floor((upcoming[idx].ts - now) / 1000);
                                 var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
-                                box.innerHTML = (d ? '<div><b>' + d + '</b><small>giorni</small></div>' : '') +
+                                document.getElementById("h-count").innerHTML = (d ? '<div><b>' + d + '</b><small>giorni</small></div>' : '') +
                                     '<div><b>' + pad(h) + '</b><small>ore</small></div>' +
                                     '<div><b>' + pad(m) + '</b><small>minuti</small></div>' +
                                     '<div class="sec"><b>' + pad(sec) + '</b><small>secondi</small></div>';
                             }
                         }
-                        // Poster: "tra 2 h 10 min" e passaggio a "Disponibile" all'orario di uscita
                         document.querySelectorAll(".pc[data-ts]").forEach(function (c) {
                             var left = Number(c.getAttribute("data-ts")) - now;
                             var rel = c.querySelector(".rel");
@@ -513,7 +553,27 @@ function init() {
                             }
                         });
                     }
-                    tick();
+
+                    tabs.forEach(function (t) { t.addEventListener("click", function () { current = t.getAttribute("data-k"); apply(); }); });
+                    document.querySelectorAll(".chip").forEach(function (c) {
+                        c.addEventListener("click", function () {
+                            filter = c.getAttribute("data-f");
+                            document.querySelectorAll(".chip").forEach(function (x) { x.classList.toggle("on", x === c); });
+                            apply();
+                        });
+                    });
+                    // Interruttore "La mia lista" / "Tutte": la scelta viene salvata dal plugin.
+                    document.querySelectorAll(".sg").forEach(function (s) {
+                        s.addEventListener("click", function () {
+                            var v = s.getAttribute("data-v");
+                            if (v === view) return;
+                            view = v;
+                            apply();
+                            if (window.webview) window.webview.send("set-view", { view: v });
+                        });
+                    });
+
+                    apply();
                     setInterval(tick, 1000);
 
                     // Tasto Aggiorna -> il plugin riceve "refresh"
@@ -541,20 +601,27 @@ function init() {
             try {
                 const { data: rawCalendar, base } = await fetchCalendar();
 
-                let collection: any;
+                // Se la lista non si legge, il palinsesto si mostra lo stesso (vista "Tutte").
+                let index: ReturnType<typeof buildIndex> | null = null;
+                let notice = "";
                 try {
-                    collection = await $anilist.getAnimeCollection(true);
-                } catch (_) {
-                    // Funziona con account locali e quando AniList non risponde.
-                    collection = await $anilist.getAnimeCollection(false);
+                    let collection: any;
+                    try {
+                        collection = await $anilist.getAnimeCollection(true);
+                    } catch (_) {
+                        // Funziona con account locali e quando AniList non risponde.
+                        collection = await $anilist.getAnimeCollection(false);
+                    }
+                    index = buildIndex(collection);
+                    if (index.byId.size === 0) {
+                        notice = index.total === 0
+                            ? `La lista SeaAnime/AniList risulta vuota (${index.lists} liste lette).`
+                            : `Lette ${index.total} voci in ${index.lists} liste, ma nessuna utilizzabile (tutte completate/abbandonate?).`;
+                    }
+                } catch (e) {
+                    notice = `Non riesco a leggere la tua lista (${e instanceof Error ? e.message : String(e)}).`;
                 }
-
-                const index = buildIndex(collection);
-                if (index.byId.size === 0) {
-                    throw new Error(index.total === 0
-                        ? `La lista SeaAnime/AniList risulta vuota (${index.lists} liste lette).`
-                        : `Lette ${index.total} voci in ${index.lists} liste, ma nessuna utilizzabile (tutte completate/abbandonate?).`);
-                }
+                if (notice) notice += " Con «Tutte» vedi comunque l'intero palinsesto.";
 
                 const items = calendarItems(rawCalendar, index, base);
                 const now = new Date();
@@ -563,6 +630,7 @@ function init() {
                 $store.set(ITEMS_KEY, items);
                 $store.set(UPDATED_KEY, updated);
                 $store.set(ERROR_KEY, "");
+                $store.set(NOTICE_KEY, notice);
                 $storage.set(ITEMS_KEY, items);
                 $storage.set(UPDATED_KEY, updated);
             } catch (error) {
@@ -596,7 +664,9 @@ function init() {
             $store.get(ITEMS_KEY) || [],
             $store.get(UPDATED_KEY) || "Mai",
             $store.get(ERROR_KEY) || "",
-            !!$store.get(REFRESHING_KEY)
+            $store.get(NOTICE_KEY) || "",
+            !!$store.get(REFRESHING_KEY),
+            $storage.get(VIEW_KEY) === "all" ? "all" : "list"
         ));
 
         // Le viste inviano "open-anime" con l'ID AniList: apriamo la scheda in Seanime.
@@ -610,6 +680,11 @@ function init() {
         page.channel.on("open-anime", openAnime);
         // Tasto "Aggiorna" della pagina.
         page.channel.on("refresh", () => { refreshCalendar(true); });
+        // Interruttore "La mia lista"/"Tutte": si salva solo la scelta, senza ridisegnare
+        // (la pagina ha già cambiato vista da sola). Vale anche dopo un riavvio.
+        page.channel.on("set-view", (payload: any) => {
+            $storage.set(VIEW_KEY, payload?.view === "all" ? "all" : "list");
+        });
 
         await refreshCalendar(false);
         ctx.setInterval(() => refreshCalendar(true), 30 * 60 * 1000);
