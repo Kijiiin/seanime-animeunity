@@ -101,7 +101,7 @@ class Provider {
 
     getSettings(): Settings {
         return {
-            episodeServers: ["vixcloud"],
+            episodeServers: ["vixcloud", "mp4"],
             supportsDub: true
         };
     }
@@ -644,55 +644,62 @@ class Provider {
 
         const embedHtml = await embedResponse.text();
 
-        const master = this.parseMasterPlaylist(embedHtml);
-
-        const playlistUrl = this.buildPlaylistUrl(
-            master,
-            embedHtml,
-            embedUrl
-        );
 
         const origin = this.getOrigin(embedUrl);
-        const downloadUrl = this.extractDownloadUrl(embedHtml);
-        const useDownload =
-            this.isSubtitledEpisode(episode) &&
-            !!downloadUrl;
-
-        const videoSources: VideoSource[] = [];
-
-        // The public MP4 download keeps VixCloud's embedded subtitles for
-        // subtitled episodes. Keep HLS as a fallback if it is unavailable.
-        if (useDownload && downloadUrl) {
-            videoSources.push({
-                url: downloadUrl,
-                type: "mp4",
-                quality: "1080p",
-                label: "SUB 1080p",
-                subtitles: []
-            });
-        }
-
-        videoSources.push({
-            url: playlistUrl,
-            type: "m3u8",
-            quality: useDownload ? "fallback" : "auto",
-            subtitles: []
-        });
-
-        return {
-            server:
-                server === "default"
-                    ? "vixcloud"
-                    : server,
-
-            headers: {
-                Referer: `${origin}/`,
-                Origin: origin,
-                "User-Agent": this.agent
-            },
-
-            videoSources
+        const headers = {
+            Referer: origin + "/",
+            Origin: origin,
+            "User-Agent": this.agent
         };
+        const download = this.extractDownloadUrl(embedHtml);
+        const videoSources: VideoSource[] = [];
+        const result = {
+            server: server === "default" ? "vixcloud" : server,
+            headers, videoSources
+        };
+        if (download) {
+            videoSources.push({
+                url: download, type: "mp4", quality: "original",
+                label: "MP4", subtitles: []
+            });
+            if (server === "mp4") return result;
+        }
+        if (server === "mp4") throw new Error("MP4 non disponibile. Seleziona vixcloud.");
+
+        const preferMp4 = !!download && this.isSubtitledEpisode(episode);
+        let html = embedHtml;
+        try {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const url = this.buildPlaylistUrl(this.parseMasterPlaylist(html), html, embedUrl);
+                if (!preferMp4) {
+                    const check = await fetch(url, { headers });
+                    if ([502, 503, 504].includes(check.status)) {
+                        if (attempt || check.headers?.get?.("Retry-After")) {
+                            throw new Error("Manifest HLS temporaneamente indisponibile (HTTP " + check.status + "). Riprova più tardi.");
+                        }
+                        const fresh = await fetch(embedUrl, {
+                            headers: { ...this.pageHeaders(episodeUrl), "Cache-Control": "no-cache" }
+                        });
+                        if (!fresh.ok) throw new Error("VixCloud HTTP " + fresh.status);
+                        html = await fresh.text();
+                        continue;
+                    }
+                    if (!check.ok) throw new Error("Manifest HLS HTTP " + check.status);
+                    if (!/^#EXTM3U\b/.test((await check.text()).trim())) {
+                        throw new Error("Manifest HLS non valido.");
+                    }
+                }
+                const source: VideoSource = {
+                    url, type: "m3u8", quality: preferMp4 ? "fallback" : "auto", subtitles: []
+                };
+                if (preferMp4) videoSources.push(source);
+                else videoSources.unshift(source);
+                break;
+            }
+        } catch (error) {
+            if (!download) throw error;
+        }
+        return result;
     }
 
     // ==================================================
