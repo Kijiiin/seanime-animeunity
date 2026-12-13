@@ -149,6 +149,11 @@ class Provider {
         }
 
         const results: SearchResult[] = [];
+        const language: StreamLanguage = opts.dub ? "ita" : "jpn";
+        // Automatic matching supplies the AniList ID. Manual search doesn't.
+        // Match the correct season before filtering episodes, otherwise a
+        // similarly named dubbed season can replace the selected SUB-only one.
+        const autoDub = opts.dub && Number(opts.media?.id) > 0;
 
         for (const anime of records) {
             if (!anime.id || !anime.slug) {
@@ -157,25 +162,13 @@ class Provider {
 
             const variants = anime.variants || [];
 
-            // Filter by language only when the API actually
-            // provides language information.
-            if (variants.length > 0) {
-                const requestedLanguage = opts.dub ? "ita" : "jpn";
-
-                const hasLanguage = variants.some(
-                    variant =>
-                        this.normalizeLanguage(variant.language) ===
-                        requestedLanguage
-                );
-
-                if (!hasLanguage) {
-                    continue;
-                }
-            }
+            const hasLanguage = !variants.length || variants.some(
+                variant => this.normalizeLanguage(variant.language) === language
+            );
+            if (!hasLanguage && !autoDub) continue;
 
             const animeId = String(anime.id);
             const slug = String(anime.slug);
-            const language: StreamLanguage = opts.dub ? "ita" : "jpn";
 
             results.push({
                 // Seanime only passes the result ID to findEpisodes. Keep the
@@ -188,7 +181,7 @@ class Provider {
                     anime.title_eng ||
                     slug,
                 url: `${this.base}/anime/${animeId}-${slug}`,
-                subOrDub: opts.dub ? "dub" : "sub"
+                subOrDub: opts.dub && hasLanguage ? "dub" : "sub"
             });
         }
 
@@ -279,22 +272,28 @@ class Provider {
             );
         }
 
-        if (loaded.episodes.length === 0) {
-            return [];
-        }
-
         const episodes = await this.loadAllEpisodes(
             loaded,
             animeId,
             pageUrl
         );
 
-        return this.convertEpisodes(
+        const available = this.convertEpisodes(
             episodes,
             animeId,
             slug,
             language
         );
+        if (language === "ita" && !available.length) {
+            if (episodes.length < Number(loaded.total)) {
+                throw "Elenco episodi incompleto. Riprova tra poco.";
+            }
+            // Seanime ignores search errors. A rejection here leaves the list
+            // empty and reaches the player on the episode-source request.
+            // Goja exports a string intact, unlike Error's non-enumerable message.
+            throw "Doppiaggio italiano non disponibile su AnimeUnity. Seleziona «Switch to subs».";
+        }
+        return available;
     }
 
     // ==================================================
@@ -611,6 +610,21 @@ class Provider {
         const episodeText = await episodeResponse.text();
 
         const episodePage = this.parseAnimePage(episodeText);
+
+        // Verify the actual selection before loading either HLS or MP4.
+        // A redirected episode page can silently select the default SUB video.
+        if (/\[ITA\]/i.test(episode.title || "")) {
+            const selected = episodePage?.props?.video;
+            if (!selected || !selected.language) {
+                throw "Impossibile verificare la lingua del video. Riprova tra poco.";
+            }
+            if (this.normalizeLanguage(selected.language) !== "ita") {
+                throw "Doppiaggio italiano non disponibile per questo episodio. Seleziona «Switch to subs».";
+            }
+            if (String(selected.id) !== String(episode.id)) {
+                throw "AnimeUnity ha restituito un episodio diverso. Aggiorna la lista degli episodi.";
+            }
+        }
 
         let embedUrl: string | null = null;
 
